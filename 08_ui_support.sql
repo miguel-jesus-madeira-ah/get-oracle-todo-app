@@ -1,15 +1,15 @@
 -- =============================================================================
--- 08_apex_ui_support.sql
--- Migration: database objects the APEX UI leans on.
+-- 08_ui_support.sql
+-- Migration: database objects the web UI (TODO_WEB, 09_web_ui.sql) leans on.
 --
 --   * TODO_TREE_ROW / TODO_TREE_TAB / FN_TODO_DESCENDANTS
---       Pipelined table function so an APEX report region can select a todo and
+--       Pipelined table function so the Subtasks page can select a todo and
 --       all its descendants -- reuses the same CONNECT BY as TODO_PKG.get_descendants.
 --   * VW_TODO_DASHBOARD
 --       Per-user open/overdue/done counts for the dashboard cards.
 --   * TODO_UI_PKG
 --       UI-support routines: update_todo (the form "update path"), plus small
---       helpers the APEX validations/dynamic actions call.
+--       helpers the TODO_WEB pages call.
 --
 -- Run AFTER 07. Idempotent.
 -- =============================================================================
@@ -91,8 +91,8 @@ CREATE OR REPLACE PACKAGE TODO_UI_PKG AS
     p_status      IN VARCHAR2
   );
 
-  -- Helpers used by APEX validations / dynamic actions (these intentionally
-  -- duplicate rules that also live in TODO_PKG / the triggers).
+  -- Helpers the TODO_WEB pages call (these intentionally duplicate rules that
+  -- also live in TODO_PKG / the triggers).
   FUNCTION active_todo_count(p_user_id IN NUMBER) RETURN NUMBER;
   FUNCTION max_active_todos RETURN NUMBER;
   FUNCTION has_open_children(p_todo_id IN NUMBER) RETURN VARCHAR2;  -- 'Y'/'N'

@@ -5,7 +5,10 @@ a **test fixture for a database-modernization exercise**. Almost all business
 logic lives **inside the database** — in a PL/SQL package and in triggers — the
 way a legacy Oracle system would be built, rather than in an application layer.
 
-There is **no application or UI code**. The database *is* the application.
+The database *is* the application. The only UI is a deliberately old-school one
+that is **also PL/SQL**: a PL/SQL Web Toolkit (`htp`/`htf`/`owa_*`) app served by
+ORDS — no APEX, no separate application tier. See
+**[`README_WEBUI.md`](./README_WEBUI.md)**.
 
 Target: **Oracle Database 21c XE / Oracle Free** (runs in the standard Oracle XE
 Docker image).
@@ -26,7 +29,8 @@ Run the scripts **in numeric order**. Each is idempotent enough to re-run
 | 5 | `05_seed.sql` | 5 users, 5 categories, business settings, ~30 todos (with subtasks, overdue, completed, cancelled) |
 | 6 | `06_demo.sql` | Driver that exercises every rule, including the ones that should fail |
 
-`run_all.sql` runs 01→06 in sequence.
+`run_all.sql` runs 01→08 in sequence (the base fixture plus the two web-UI
+migrations; the ORDS-dependent `09` is run separately — see below).
 
 Supporting files (not part of the numbered app scripts):
 
@@ -34,74 +38,66 @@ Supporting files (not part of the numbered app scripts):
 |------|---------|
 | `docker-compose.yml` | One-command run via `podman compose` / `docker compose` |
 | `create_schema_user.sql` | DBA script (run as SYSTEM) that creates the `TODO_APP` schema with `CREATE VIEW` |
-| `07_apex_auth_migration.sql` | APEX auth migration: `USERS.PASSWORD_HASH`/`IS_ADMIN` + `TODO_UI_AUTH` |
-| `08_apex_ui_support.sql` | APEX UI support: pipelined descendants, `VW_TODO_DASHBOARD`, `TODO_UI_PKG` |
-| `APEX_BUILD_SPEC.md` | Page-by-page App Builder spec for the "Todo Manager" APEX app |
-| `README_APEX.md` | APEX/ORDS enablement, run order, and the UI-logic **answer key** |
+| `07_auth_migration.sql` | Auth migration: `USERS.PASSWORD_HASH`/`IS_ADMIN` + `TODO_UI_AUTH` |
+| `08_ui_support.sql` | UI support: pipelined descendants, `VW_TODO_DASHBOARD`, `TODO_UI_PKG` |
+| `09_web_ui.sql` | The web UI: `TODO_WEB` page package + ORDS routes (needs ORDS) |
+| `README_WEBUI.md` | Web-UI setup, run order, and the UI-logic **answer key** |
 
-### Legacy APEX UI
+### Legacy web UI (PL/SQL Web Toolkit + ORDS)
 
-A legacy-style Oracle APEX UI on top of this schema is documented separately —
-see **[`README_APEX.md`](./README_APEX.md)** (setup + answer key) and
-**[`APEX_BUILD_SPEC.md`](./APEX_BUILD_SPEC.md)** (build recipe). Run `07` and
-`08` after the base scripts, then build the app.
+A deliberately pre-APEX web UI is layered on this schema — PL/SQL packages emit
+HTML (`htp`/`htf`/`owa_*`) and ORDS maps URLs to procedures. It is documented
+separately in **[`README_WEBUI.md`](./README_WEBUI.md)** (setup + answer key).
+Run `07`/`08` after the base scripts, then `09` once ORDS is up; the UI is then
+live at <http://localhost:8181/ords/todo/ui/home>.
 
 ---
 
-## Quick start with Compose (Podman or Docker) — DB **and** APEX UI
+## Quick start with Compose (Podman or Docker) — DB **and** web UI
 
-`docker-compose.yml` brings up the whole fixture, including the APEX UI:
+`docker-compose.yml` brings up the whole fixture, including the web UI:
 
 | Service | Image | Role |
 |---|---|---|
 | `oracle` | `container-registry.oracle.com/database/free:latest` | Oracle Database **Free** (PDB `FREEPDB1`) — arm64-native |
-| `apex-install` | `database/free:latest` (curl+unzip+sqlplus) | Downloads + installs **APEX** into the DB (no Oracle account), then exits |
-| `ords` | `container-registry.oracle.com/database/ords:latest` | Installs **ORDS** and serves the APEX UI on 8181 |
-| `runner` | `database/free:latest` (reused as sqlplus client) | Creates `TODO_APP`, runs `01-06`, then `07-08`, creates the APEX workspace |
+| `ords` | `container-registry.oracle.com/database/ords:latest` | Installs **ORDS** on first boot and serves the web UI on 8181 (no APEX) |
+| `runner` | `database/free:latest` (reused as sqlplus client) | Creates `TODO_APP`, runs `01-08`, waits for ORDS, then runs `09` |
 
 > **Why Free, not XE 21c?** Oracle XE 21c is amd64-only and crashes under
 > emulation on Apple Silicon (`PMON died` / `ORA-01034`). Free ships a native
 > **arm64** image. The SQL fixture is schema-level and runs unchanged; only the
 > PDB name differs (`FREEPDB1` vs `XEPDB1`).
 
-> **Why a separate `apex-install`?** The public `ords` image installs *ORDS
-> only*, and the APEX-bundled `ords-developer` image needs an authenticated
-> Oracle-registry login. To keep the stack fully anonymous, `apex-install`
-> downloads `apex-latest.zip` (~326 MB, no account) and runs `apexins` itself,
-> serving APEX's static assets from Oracle's public CDN. It is idempotent — on
-> later runs it detects APEX and exits immediately.
+> **No APEX.** The UI is plain PL/SQL served by ORDS, so the stack only needs the
+> public `ords` image (which installs ORDS connecting as SYS on first boot).
+> There is no APEX download, no workspace, and no App Builder step.
 
-**Give the VM enough RAM first** (Oracle + an APEX install needs ≥ 6 GB; 3–4 GB
-will OOM/crash):
+**Give the VM enough RAM first** (Oracle needs ≥ 4 GB):
 
 ```bash
 podman machine stop
-podman machine set --memory 8192 --cpus 4
+podman machine set --memory 6144 --cpus 4
 podman machine start
 ```
 
 ```bash
 podman compose down -v               # wipe any half-initialised volume from a prior run
 podman compose up -d                 # or: podman-compose up -d / docker compose up -d
-podman logs -f oracle-todo-apex-install   # watch the APEX download + install
-podman logs -f oracle-todo-runner         # watch schema build + fixture + demo
+podman logs -f oracle-todo-runner    # watch schema build + fixture + demo + web UI
 ```
 
-Then open the APEX UI and build the app:
+Then open the web UI:
 
-- **APEX / App Builder:** <http://localhost:8181/ords>  (ORDS listens on 8080
-  inside the container; compose maps it to host 8181)
-- **Workspace:** `TODO`  **User:** `DEV`  **Password:** `Todo_dev1!`
-  (created by `runner`; if that step failed, create the workspace in APEX Admin
-  — see `README_APEX.md`).
-- **APEX Administration (INTERNAL):** <http://localhost:8181/ords/apex_admin>,
-  user `ADMIN`, password `Welcome_1!` (set by `apex-install`).
-- Assemble the "Todo Manager" app by following
-  [`APEX_BUILD_SPEC.md`](./APEX_BUILD_SPEC.md).
+- **Web UI:** <http://localhost:8181/ords/todo/ui/home>  (ORDS listens on 8080
+  inside the container; compose maps it to host 8181). You are redirected to the
+  login page if you have no session.
+- **Log in** with a seeded user — `alice`/`alice123` (admin), `bob`/`bob123`,
+  `dave`/`dave123`, etc. (full list in [`README_WEBUI.md`](./README_WEBUI.md)).
 
-> **First boot is slow.** DB image pull + init, then a ~326 MB APEX download and
-> a 10–20 min `apexins` run. Give the VM ≥ 6 GB RAM. Every step is idempotent
-> and gated by `depends_on`, so `up` is repeatable and won't half-build the DB.
+> **First boot is slow.** DB image pull + init (Oracle Free initialises
+> `FREEPDB1` and can take 10–15 min), then ORDS installs itself. Every step is
+> idempotent and gated by `depends_on`, so `up` is repeatable and won't
+> half-build the DB.
 
 Reset everything (including data + ORDS config):
 
@@ -115,8 +111,9 @@ Connect to the DB directly while it's up:
 podman exec -it oracle-todo-db sqlplus todo_app/todo_app@//localhost:1521/FREEPDB1
 ```
 
-> **DB only, no UI?** Run just `podman compose up -d oracle runner` (the base DB,
-> `01-06`, is fully usable on its own) — or ignore port 8181.
+> **DB only, no UI?** The base fixture (`01-08`, built by `run_all.sql`) is fully
+> usable on its own — just ignore the web UI and port 8181. Only `09_web_ui.sql`
+> needs ORDS.
 
 ---
 
@@ -170,15 +167,24 @@ Or run them individually, in order:
 ```bash
 sqlplus todo_app/todo_app@//localhost:1521/XEPDB1 @01_schema.sql
 sqlplus todo_app/todo_app@//localhost:1521/XEPDB1 @02_package.sql
-# ... 03, 04, 05 ...
-sqlplus todo_app/todo_app@//localhost:1521/XEPDB1 @06_demo.sql
+# ... 03, 04, 05, 06 ...
+sqlplus todo_app/todo_app@//localhost:1521/XEPDB1 @07_auth_migration.sql
+sqlplus todo_app/todo_app@//localhost:1521/XEPDB1 @08_ui_support.sql
 ```
 
 > If you connect with the **official** Free image, replace `XEPDB1` with
 > `FREEPDB1`.
 
-The demo script prints `EXPECTED FAILURE: ...` lines for the paths that are
-*supposed* to be rejected — that is normal and the run completes cleanly.
+The demo script (`06`) prints `EXPECTED FAILURE: ...` lines for the paths that
+are *supposed* to be rejected — that is normal and the run completes cleanly.
+
+To add the web UI, install/start ORDS against this database and then run the last
+migration (see [`README_WEBUI.md`](./README_WEBUI.md)):
+
+```bash
+sqlplus todo_app/todo_app@//localhost:1521/XEPDB1 @09_web_ui.sql
+# UI: http://localhost:8181/ords/todo/ui/home
+```
 
 ---
 

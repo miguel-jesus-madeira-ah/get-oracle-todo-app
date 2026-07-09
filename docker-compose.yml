@@ -1,6 +1,7 @@
 # =============================================================================
 # docker-compose.yml
-# Full stack for the Todo fixture, including the APEX UI. Works with:
+# Full stack for the Todo fixture, including the (legacy PL/SQL Web Toolkit)
+# web UI. Works with:
 #     podman compose up          (podman v4+)
 #     podman-compose up
 #     docker compose up
@@ -11,29 +12,27 @@
 #   which ships a native arm64 image. Its pluggable database is FREEPDB1 (not
 #   XEPDB1). The SQL fixture is schema-level and runs unchanged.
 #
-# Services (start order enforced via depends_on/health/completion):
-#   oracle        - Oracle Database Free (arm64-native). PDB = FREEPDB1.
-#   apex-install  - one-shot: downloads + installs APEX into the DB (no Oracle
-#                   account needed), wires REST, points images at Oracle's CDN.
-#                   Skips instantly if APEX is already present.
-#   ords          - Oracle REST Data Services; serves the APEX UI. (This image
-#                   installs ORDS only; APEX is installed by apex-install.)
-#   runner        - one-shot: creates TODO_APP, runs the base scripts (01-06),
-#                   the APEX migrations (07-08), and creates the "TODO" workspace.
+# The UI is plain PL/SQL (htp/htf/owa_*) served by ORDS -- NO APEX required.
 #
-# APEX UI      -> http://localhost:8181/ords   (ORDS listens on 8080 in-container)
-# Watch APEX   -> podman logs -f oracle-todo-apex-install
+# Services (start order enforced via depends_on/health/completion):
+#   oracle   - Oracle Database Free (arm64-native). PDB = FREEPDB1.
+#   ords     - Oracle REST Data Services; installs ORDS on first boot and serves
+#              the web UI. (No APEX; ORDS runs the TODO_WEB htp buffer directly.)
+#   runner   - one-shot: creates TODO_APP, runs the base scripts (01-06), then
+#              the migrations + web UI (07-09).
+#
+# Web UI       -> http://localhost:8181/ords/todo/ui/home   (ORDS listens on
+#                 8080 in-container; compose maps it to host 8181)
 # Watch build  -> podman logs -f oracle-todo-runner
 # Tear down    -> podman compose down -v
 #
-# RESOURCES: give the Podman/Docker VM >= 6 GB RAM, e.g.:
+# RESOURCES: give the Podman/Docker VM >= 4 GB RAM, e.g.:
 #     podman machine stop
-#     podman machine set --memory 8192 --cpus 4
+#     podman machine set --memory 6144 --cpus 4
 #     podman machine start
-#   3-4 GB is not enough for Oracle + an APEX install and will OOM/crash.
 #
-# FIRST BOOT IS SLOW: DB image pull + init, then a ~326 MB APEX download and a
-# 10-20 min apexins run. Everything is idempotent, so re-running `up` is cheap.
+# FIRST BOOT IS SLOW: DB image pull + init (Oracle Free initialises FREEPDB1 and
+# can take 10-15 min). Everything is idempotent, so re-running `up` is cheap.
 # =============================================================================
 
 services:
@@ -60,30 +59,12 @@ services:
       # failures during start_period don't count, so keep it generous.
       start_period: 900s
 
-  apex-install:
-    # Reuse the Free image (it has curl + unzip + sqlplus) to install APEX.
-    image: container-registry.oracle.com/database/free:latest
-    container_name: oracle-todo-apex-install
-    depends_on:
-      oracle:
-        condition: service_healthy
-    environment:
-      DB_HOST: oracle
-    volumes:
-      - ./:/scripts:ro,z
-    working_dir: /scripts
-    entrypoint: ["/bin/bash", "/scripts/install_apex.sh"]
-    restart: "no"
-
   ords:
     image: container-registry.oracle.com/database/ords:latest
     container_name: oracle-todo-ords
     depends_on:
       oracle:
         condition: service_healthy
-      # Wait until APEX is installed so ORDS serves it from first start.
-      apex-install:
-        condition: service_completed_successfully
     environment:
       # This ORDS image is configured via env vars (NOT a conn_string.txt file).
       # It connects as SYS with ORACLE_PWD to install ORDS on first boot.
@@ -105,8 +86,10 @@ services:
     depends_on:
       oracle:
         condition: service_healthy
-      apex-install:
-        condition: service_completed_successfully
+      # Start ORDS alongside; the runner polls the DB below until the ORDS
+      # PL/SQL API is present before running 09 (which calls ORDS.ENABLE_SCHEMA).
+      ords:
+        condition: service_started
     volumes:
       - ./:/scripts:ro,z
     working_dir: /scripts
@@ -119,23 +102,35 @@ services:
         set -e
         DB="system/oracle@//oracle:1521/FREEPDB1"
         APP="todo_app/todo_app@//oracle:1521/FREEPDB1"
-        SYSDBA="sys/oracle@//oracle:1521/FREEPDB1 as sysdba"
 
         echo "[runner] creating TODO_APP schema (as SYSTEM)..."
         sqlplus -s -L $$DB @create_schema_user.sql
 
-        echo "[runner] running base scripts 01-06..."
+        echo "[runner] running scripts 01-08 (base fixture + auth + UI support)..."
         sqlplus -L $$APP @run_all.sql
 
-        echo "[runner] running APEX migrations 07-08 (APEX is present)..."
-        sqlplus -L $$APP @07_apex_auth_migration.sql
-        sqlplus -L $$APP @08_apex_ui_support.sql
+        # Wait until the ORDS PL/SQL API is not just present but CALLABLE by the
+        # app user. ORDS is installed asynchronously by the `ords` container, and
+        # the public synonym can appear before EXECUTE is granted -- running 09
+        # too early fails every ORDS.* call with PLS-00201. The probe parses a
+        # guarded reference to ORDS.DELETE_MODULE that never actually executes;
+        # it compiles (exit 0) only once the API is resolvable.
+        echo "[runner] waiting for the ORDS API to be callable..."
+        for i in $$(seq 1 90); do
+          if printf '%s\n' \
+               "whenever sqlerror exit 2" \
+               "begin if 1=0 then ords.delete_module('__ords_probe__'); end if; end;" \
+               "/" "exit 0" \
+             | sqlplus -s -L $$APP >/dev/null 2>&1; then
+            echo "[runner]   ORDS API callable."; break
+          fi
+          echo "[runner]   ords attempt $$i (API not callable yet)"; sleep 10
+        done
 
-        echo "[runner] creating APEX workspace TODO -> TODO_APP (best effort)..."
-        sqlplus -s -L "$$SYSDBA" @create_apex_workspace.sql \
-          || echo "[runner] workspace step failed; create it manually in APEX Admin."
+        echo "[runner] installing web UI 09 (TODO_WEB + ORDS wiring)..."
+        sqlplus -L $$APP @09_web_ui.sql
 
-        echo "[runner] DONE. APEX UI: http://localhost:8181/ords  (build app per APEX_BUILD_SPEC.md)"
+        echo "[runner] DONE. Web UI: http://localhost:8181/ords/todo/ui/home"
 
 volumes:
   oracle-data:

@@ -1,12 +1,12 @@
 -- =============================================================================
--- 07_apex_auth_migration.sql
--- Migration: add authentication support to the EXISTING schema for the APEX UI.
+-- 07_auth_migration.sql
+-- Migration: add authentication support to the EXISTING schema for the web UI.
 --
 -- Adds only what the UI needs:
 --   * USERS.PASSWORD_HASH  - salted SHA-256 hash (hex) for custom auth
 --   * USERS.IS_ADMIN       - simple role flag gating the admin pages
---   * TODO_UI_AUTH         - package used by the APEX authentication and
---                            authorization schemes
+--   * TODO_UI_AUTH         - login / role helpers used by the TODO_WEB pages
+--                            (09_web_ui.sql) to authenticate and authorize users
 --
 -- Run AFTER the base scripts (01..06). Idempotent: re-running is safe.
 --
@@ -63,22 +63,18 @@ CREATE OR REPLACE PACKAGE TODO_UI_AUTH AS
   FUNCTION hash_password(p_username IN VARCHAR2, p_password IN VARCHAR2)
     RETURN VARCHAR2;
 
-  -- APEX custom authentication scheme calls this (returns TRUE on success).
+  -- The login form (TODO_WEB.do_login) calls this (returns TRUE on success).
   FUNCTION authenticate(p_username IN VARCHAR2, p_password IN VARCHAR2)
     RETURN BOOLEAN;
 
-  -- APEX authorization scheme "Admin Role" uses this.
+  -- The admin-page authorization checks use this.
   FUNCTION is_admin(p_username IN VARCHAR2) RETURN BOOLEAN;
 
-  -- Resolve a username to its USERS.ID (used to populate an application item).
+  -- Resolve a username to its USERS.ID (used to build the web session record).
   FUNCTION current_user_id(p_username IN VARCHAR2) RETURN NUMBER;
 
   -- Set/reset a user's password (used by the seed block below and admin tools).
   PROCEDURE set_password(p_username IN VARCHAR2, p_password IN VARCHAR2);
-
-  -- APEX "Post-Authentication Procedure": stash user id + admin flag into
-  -- application items so pages/authorizations can read them cheaply.
-  PROCEDURE post_login;
 
 END TODO_UI_AUTH;
 /
@@ -143,16 +139,6 @@ CREATE OR REPLACE PACKAGE BODY TODO_UI_AUTH AS
      WHERE UPPER(username) = UPPER(p_username);
   END set_password;
 
-  PROCEDURE post_login IS
-    v_user VARCHAR2(128) := APEX_APPLICATION.G_USER;
-  BEGIN
-    -- Populate application items (created in the APEX app; see build spec).
-    APEX_UTIL.SET_SESSION_STATE('G_USERNAME', v_user);
-    APEX_UTIL.SET_SESSION_STATE('G_USER_ID', current_user_id(v_user));
-    APEX_UTIL.SET_SESSION_STATE('G_IS_ADMIN',
-      CASE WHEN is_admin(v_user) THEN 'Y' ELSE 'N' END);
-  END post_login;
-
 END TODO_UI_AUTH;
 /
 
@@ -161,7 +147,7 @@ SHOW ERRORS PACKAGE BODY TODO_UI_AUTH
 
 -- ----------------------------------------------------------------------------
 -- 3) Seed credentials + roles for the existing demo users.
---    (Plaintext passwords are documented in README_APEX.md.)
+--    (Plaintext passwords are documented in README_WEBUI.md.)
 -- ----------------------------------------------------------------------------
 BEGIN
   TODO_UI_AUTH.set_password('alice', 'alice123');
