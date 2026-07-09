@@ -1,0 +1,72 @@
+# =============================================================================
+# docker-compose.yml
+# Runs the legacy Oracle Todo fixture end to end. Works with:
+#     podman compose up          (podman v4+)
+#     podman-compose up          (the python podman-compose)
+#     docker compose up
+#
+# Two services:
+#   oracle  - Oracle 21c XE database (persistent volume)
+#   runner  - one-shot container that waits for the DB, creates the TODO_APP
+#             schema, then executes run_all.sql (01..06)
+#
+# View the fixture output:   podman logs -f oracle-todo-runner
+# Tear everything down:      podman compose down -v
+# =============================================================================
+
+services:
+  oracle:
+    image: docker.io/gvenzl/oracle-xe:21-slim
+    container_name: oracle-todo-db
+    ports:
+      - "1521:1521"
+    environment:
+      # Password for SYS / SYSTEM. Change for anything beyond local testing.
+      ORACLE_PASSWORD: oracle
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+    healthcheck:
+      test: ["CMD-SHELL", "healthcheck.sh"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 90s
+
+  runner:
+    image: docker.io/gvenzl/oracle-xe:21-slim
+    container_name: oracle-todo-runner
+    depends_on:
+      oracle:
+        condition: service_healthy
+    volumes:
+      # Mount the scripts read-only. The ",z" relabels for SELinux (Fedora/RHEL
+      # podman hosts); it is harmless elsewhere.
+      - ./:/scripts:ro,z
+    working_dir: /scripts
+    restart: "no"
+    # NOTE: literal "$" must be doubled ("$$") so Compose does not try to
+    # interpolate it before the shell sees it.
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        set -e
+
+        echo "Waiting for the Oracle database to accept connections..."
+        for i in $$(seq 1 60); do
+          if echo exit | sqlplus -s -L system/oracle@//oracle:1521/XEPDB1 >/dev/null 2>&1; then
+            echo "Database is up."
+            break
+          fi
+          echo "  ...still starting (attempt $$i)"
+          sleep 10
+        done
+
+        echo "Creating TODO_APP schema (as SYSTEM)..."
+        sqlplus -L -s system/oracle@//oracle:1521/XEPDB1 @create_schema_user.sql
+
+        echo "Running fixture scripts 01..06 as TODO_APP..."
+        exec sqlplus -L todo_app/todo_app@//oracle:1521/XEPDB1 @run_all.sql
+
+volumes:
+  oracle-data:

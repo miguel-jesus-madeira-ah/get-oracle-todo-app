@@ -28,9 +28,45 @@ Run the scripts **in numeric order**. Each is idempotent enough to re-run
 
 `run_all.sql` runs 01→06 in sequence.
 
+Supporting files (not part of the numbered app scripts):
+
+| File | Purpose |
+|------|---------|
+| `docker-compose.yml` | One-command run via `podman compose` / `docker compose` |
+| `create_schema_user.sql` | DBA script (run as SYSTEM) that creates the `TODO_APP` schema with `CREATE VIEW` |
+
 ---
 
-## Running it against Oracle XE in Docker
+## Quick start with Compose (Podman or Docker)
+
+The fastest way to run the whole fixture. A one-shot `runner` service waits for
+the database, creates the `TODO_APP` schema, and executes `run_all.sql`.
+
+```bash
+podman compose up            # or: podman-compose up   / docker compose up
+podman logs -f oracle-todo-runner   # watch the fixture + demo output
+```
+
+First boot pulls the image and initialises the database, which takes a few
+minutes; the runner polls until the DB is ready. On later runs the persistent
+volume makes startup fast. To reset everything (including data):
+
+```bash
+podman compose down -v
+```
+
+Connect interactively while it's up:
+
+```bash
+podman exec -it oracle-todo-db sqlplus todo_app/todo_app@//localhost:1521/XEPDB1
+```
+
+> The runner re-runs `01_schema.sql`, which drops and recreates all objects, so
+> `podman compose up` is repeatable without `down -v`.
+
+---
+
+## Running it manually against Oracle XE in Docker/Podman
 
 ### 1. Start Oracle Free / XE
 
