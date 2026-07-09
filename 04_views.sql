@@ -1,13 +1,5 @@
--- =============================================================================
--- 04_views.sql
--- Reporting views layered over the tables.
--- =============================================================================
-
 SET DEFINE OFF
 
--- ----------------------------------------------------------------------------
--- Active todos, with resolved category and owner names, and an overdue flag.
--- ----------------------------------------------------------------------------
 CREATE OR REPLACE VIEW vw_active_todos AS
 SELECT t.id,
        t.title,
@@ -29,9 +21,6 @@ SELECT t.id,
   LEFT JOIN todos      p ON p.id = t.parent_id
  WHERE t.status IN ('OPEN','IN_PROGRESS');
 
--- ----------------------------------------------------------------------------
--- Per-user completion summary (counts + completion percentage + gamification).
--- ----------------------------------------------------------------------------
 CREATE OR REPLACE VIEW vw_user_completion_stats AS
 SELECT u.id                                                          AS user_id,
        u.username,

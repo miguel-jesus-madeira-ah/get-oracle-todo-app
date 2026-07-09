@@ -23,7 +23,7 @@ what a migration tool should discover in the UI.
 ## 1. Prerequisites: ORDS on Oracle Free/XE (no APEX)
 
 The base DB scripts assume the `TODO_APP` schema (see the main
-[`README.md`](./README.md)). ORDS must be installed and running against the same
+[`README.md`](../README.md)). ORDS must be installed and running against the same
 database.
 
 > **Shortcut:** the project `docker-compose.yml` does all of this for you — the

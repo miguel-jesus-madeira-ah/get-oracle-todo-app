@@ -1,27 +1,6 @@
--- =============================================================================
--- 09_web_ui.sql
--- Legacy "mod_plsql" / PL/SQL Web Toolkit UI for the Todo app.
---
--- This is the pre-APEX way Oracle shops built web UIs: PL/SQL packages emit
--- HTML with the OWA toolkit (htp/htf/owa_util/owa_cookie), and a gateway maps
--- URLs to procedures. Here the gateway is ORDS (RESTful modules), so NO APEX is
--- required -- just the database + ORDS.
---
--- Everything is authored as code: run this script and the UI is live at
---     http://localhost:8181/ords/todo/ui/home
--- Reuses TODO_PKG (business ops), TODO_UI_AUTH (login/roles) and TODO_UI_PKG
--- (helpers). Several business rules are ALSO enforced here in the UI layer on
--- purpose (see README_WEBUI.md for the answer key).
---
--- Run after 01-08. Idempotent (CREATE OR REPLACE + guarded DDL + module reset).
--- =============================================================================
-
 SET DEFINE OFF
 SET SERVEROUTPUT ON
 
--- ----------------------------------------------------------------------------
--- Session store (classic cookie-based sessions, validated server-side).
--- ----------------------------------------------------------------------------
 DECLARE
   v_cnt NUMBER;
 BEGIN
@@ -41,15 +20,12 @@ BEGIN
 END;
 /
 
--- ----------------------------------------------------------------------------
--- TODO_WEB: the page-rendering package.
--- ----------------------------------------------------------------------------
 CREATE OR REPLACE PACKAGE TODO_WEB AS
-  -- Auth / session
+
   PROCEDURE login    (p_msg IN VARCHAR2 DEFAULT NULL);
   PROCEDURE do_login (p_username IN VARCHAR2 DEFAULT NULL, p_password IN VARCHAR2 DEFAULT NULL);
   PROCEDURE logout;
-  -- Pages
+
   PROCEDURE home;
   PROCEDURE list_todos(p_status IN VARCHAR2 DEFAULT NULL, p_category IN VARCHAR2 DEFAULT NULL,
                       p_priority IN VARCHAR2 DEFAULT NULL, p_overdue IN VARCHAR2 DEFAULT NULL,
@@ -76,14 +52,9 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
 
   TYPE t_ctx IS RECORD (user_id NUMBER, username VARCHAR2(50), is_admin CHAR(1));
 
-  -- ---- small helpers ------------------------------------------------------
   FUNCTION esc(p IN VARCHAR2) RETURN VARCHAR2 IS
   BEGIN RETURN htf.escape_sc(p); END;
 
-  -- Server-side redirect. owa_util.redirect_url emits the "Location" header, but
-  -- ORDS's RESTful PL/SQL handlers default the HTTP status to 200 -- and browsers
-  -- ignore "Location" unless the status is 3xx. So set a 302 status line first
-  -- (leaving the header block open) and let redirect_url close it.
   PROCEDURE go(p_url IN VARCHAR2) IS
   BEGIN
     owa_util.status_line(nstatus => 302, creason => 'Found', bclose_header => FALSE);
@@ -145,7 +116,7 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
       label{display:inline-block;width:120px;vertical-align:top;color:#333;}
       input,select,textarea{font-family:inherit;font-size:13px;padding:3px;margin:3px 0;}
     </style></head><body>');
-    -- nav bar
+
     htp.p('<div class="top">');
     IF p_ctx.user_id IS NOT NULL THEN
       htp.p('<a href="'||c_base||'home">Dashboard</a>');
@@ -175,13 +146,11 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
     htp.p('<span class="pill p'||p||'">'||p||'</span>');
   END prio_pill;
 
-  -- Redirect to a page carrying a (url-encoded) message.
   PROCEDURE go_msg(p_page IN VARCHAR2, p_msg IN VARCHAR2) IS
   BEGIN
     go(c_base||p_page||'?msg='||utl_url.escape(p_msg, TRUE));
   END go_msg;
 
-  -- ---- auth ---------------------------------------------------------------
   PROCEDURE login(p_msg IN VARCHAR2 DEFAULT NULL) IS
     v_empty t_ctx;
   BEGIN
@@ -219,12 +188,11 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
     IF v_tok IS NOT NULL THEN
       DELETE FROM todo_web_sessions WHERE token = v_tok; COMMIT;
     END IF;
-    -- expire the cookie
+
     owa_cookie.send('TODO_SESS', 'x', expires => SYSDATE - 1, path => '/ords/');
     go(c_base||'login');
   END logout;
 
-  -- ---- dashboard ----------------------------------------------------------
   PROCEDURE home IS
     v t_ctx := ctx;
     v_open NUMBER; v_over NUMBER; v_done NUMBER;
@@ -256,7 +224,6 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
     page_foot;
   END home;
 
-  -- ---- todo list ----------------------------------------------------------
   PROCEDURE list_todos(p_status IN VARCHAR2 DEFAULT NULL, p_category IN VARCHAR2 DEFAULT NULL,
                   p_priority IN VARCHAR2 DEFAULT NULL, p_overdue IN VARCHAR2 DEFAULT NULL,
                   p_msg IN VARCHAR2 DEFAULT NULL) IS
@@ -266,7 +233,6 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
     page_head('Todos', v, p_msg);
     htp.p('<h1>Active todos</h1>');
 
-    -- filter form (GET) -- filtering logic lives in this UI page
     htp.p('<form method="get" action="'||c_base||'todos" style="margin-bottom:10px">');
     htp.p('Status <select name="p_status"><option value="">(any)</option>');
     FOR s IN (SELECT column_value st FROM TABLE(sys.odcivarchar2list('OPEN','IN_PROGRESS'))) LOOP
@@ -303,7 +269,7 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
             NVL(TO_CHAR(t.due_date,'YYYY-MM-DD'),'-')||
             CASE WHEN t.is_overdue='Y' THEN '</b>' END||'</td>');
       htp.p('<td>'||esc(NVL(t.parent_title,'-'))||'</td>');
-      -- row actions -> POST to package procs
+
       htp.p('<td>');
       htp.p('<form class="inline" method="post" action="'||c_base||'complete"><input type="hidden" name="p_id" value="'||t.id||'"><button class="btn" title="Complete">Done</button></form> ');
       htp.p('<form class="inline" method="post" action="'||c_base||'cancel"><input type="hidden" name="p_id" value="'||t.id||'"><button class="btn mut" title="Cancel">Cancel</button></form> ');
@@ -314,7 +280,6 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
     page_foot;
   END list_todos;
 
-  -- ---- todo form (create / edit) ------------------------------------------
   PROCEDURE todo_form(p_id IN VARCHAR2 DEFAULT NULL, p_err IN VARCHAR2 DEFAULT NULL) IS
     v t_ctx := ctx;
     v_id      NUMBER := CASE WHEN p_id IS NOT NULL THEN TO_NUMBER(p_id) END;
@@ -380,10 +345,10 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
     v_active NUMBER; v_max NUMBER;
   BEGIN
     IF v.user_id IS NULL THEN go(c_base||'login'); RETURN; END IF;
-    TODO_PKG.set_current_user(v.username);       -- audit attribution (per request)
+    TODO_PKG.set_current_user(v.username);
 
     IF p_id IS NULL THEN
-      -- UI-LAYER DUPLICATE of the active-todo cap (also enforced in add_todo).
+
       v_active := TODO_UI_PKG.active_todo_count(v.user_id);
       v_max    := TODO_UI_PKG.max_active_todos;
       IF v_active >= v_max THEN
@@ -397,7 +362,7 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
                  p_priority => TO_NUMBER(p_priority), p_due_date => v_due, p_description => p_description);
       go_msg('todos','Todo created.');
     ELSE
-      -- UI-LAYER DUPLICATE of the parent/child completion rule.
+
       IF p_status = 'DONE' AND TODO_UI_PKG.has_open_children(TO_NUMBER(p_id)) = 'Y' THEN
         todo_form(p_id => p_id, p_err => 'This todo has unfinished subtasks; it cannot be DONE yet.');
         RETURN;
@@ -411,7 +376,7 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
     END IF;
   EXCEPTION
     WHEN OTHERS THEN
-      -- translate the DB exception into a friendly form error (UI concern)
+
       todo_form(p_id => p_id, p_err => SQLERRM);
   END save;
 
@@ -423,7 +388,7 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
     TODO_PKG.complete_todo(TO_NUMBER(p_id));
     go_msg('todos','Todo completed. Nice work!');
   EXCEPTION
-    WHEN OTHERS THEN go_msg('todos', SQLERRM);   -- e.g. ORA-20010 open children
+    WHEN OTHERS THEN go_msg('todos', SQLERRM);
   END complete;
 
   PROCEDURE cancel(p_id IN VARCHAR2 DEFAULT NULL) IS
@@ -437,7 +402,6 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
     WHEN OTHERS THEN go_msg('todos', SQLERRM);
   END cancel;
 
-  -- ---- subtask hierarchy (pipelined CONNECT BY) ---------------------------
   PROCEDURE subtasks(p_id IN VARCHAR2 DEFAULT NULL) IS
     v t_ctx := ctx;
   BEGIN
@@ -456,12 +420,11 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
     page_foot;
   END subtasks;
 
-  -- ---- categories admin (authorization enforced here) ---------------------
   PROCEDURE category_list(p_msg IN VARCHAR2 DEFAULT NULL) IS
     v t_ctx := ctx;
   BEGIN
     IF v.user_id IS NULL THEN go(c_base||'login'); RETURN; END IF;
-    IF v.is_admin <> 'Y' THEN                    -- UI-LAYER authorization
+    IF v.is_admin <> 'Y' THEN
       page_head('Categories', v);
       htp.p('<div class="err">You need the Admin role to view Categories.</div>');
       page_foot; RETURN;
@@ -517,7 +480,6 @@ CREATE OR REPLACE PACKAGE BODY TODO_WEB AS
     WHEN OTHERS THEN go_msg('categories','Cannot delete (still in use?): '||SQLERRM);
   END category_delete;
 
-  -- ---- audit log (admin) --------------------------------------------------
   PROCEDURE audit IS
     v t_ctx := ctx;
   BEGIN
@@ -550,10 +512,6 @@ END TODO_WEB;
 SHOW ERRORS PACKAGE TODO_WEB
 SHOW ERRORS PACKAGE BODY TODO_WEB
 
--- ----------------------------------------------------------------------------
--- ORDS wiring: REST-enable the schema and map URLs -> TODO_WEB procedures.
--- (Legacy "PL/SQL gateway" style, implemented with ORDS resource modules.)
--- ----------------------------------------------------------------------------
 DECLARE
   PROCEDURE h(p_pattern IN VARCHAR2, p_method IN VARCHAR2, p_call IN VARCHAR2) IS
   BEGIN
@@ -563,7 +521,7 @@ DECLARE
       p_source_type => ORDS.source_type_plsql, p_source => p_call);
   END h;
 BEGIN
-  -- Fresh start for the module (clears the test handlers too).
+
   BEGIN ORDS.DELETE_MODULE(p_module_name => 'todo.ui'); EXCEPTION WHEN OTHERS THEN NULL; END;
 
   ORDS.ENABLE_SCHEMA(

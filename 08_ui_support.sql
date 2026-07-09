@@ -1,24 +1,5 @@
--- =============================================================================
--- 08_ui_support.sql
--- Migration: database objects the web UI (TODO_WEB, 09_web_ui.sql) leans on.
---
---   * TODO_TREE_ROW / TODO_TREE_TAB / FN_TODO_DESCENDANTS
---       Pipelined table function so the Subtasks page can select a todo and
---       all its descendants -- reuses the same CONNECT BY as TODO_PKG.get_descendants.
---   * VW_TODO_DASHBOARD
---       Per-user open/overdue/done counts for the dashboard cards.
---   * TODO_UI_PKG
---       UI-support routines: update_todo (the form "update path"), plus small
---       helpers the TODO_WEB pages call.
---
--- Run AFTER 07. Idempotent.
--- =============================================================================
-
 SET DEFINE OFF
 
--- ----------------------------------------------------------------------------
--- 1) Pipelined descendants (for the Subtask page region).
--- ----------------------------------------------------------------------------
 CREATE OR REPLACE TYPE todo_tree_row AS OBJECT (
   depth     NUMBER,
   id        NUMBER,
@@ -57,10 +38,6 @@ END fn_todo_descendants;
 /
 SHOW ERRORS FUNCTION fn_todo_descendants
 
--- ----------------------------------------------------------------------------
--- 2) Dashboard view: per-user counts including an overdue tally.
---    (vw_user_completion_stats has done/active counts but not "overdue".)
--- ----------------------------------------------------------------------------
 CREATE OR REPLACE VIEW vw_todo_dashboard AS
 SELECT u.id                                                              AS user_id,
        u.username,
@@ -73,13 +50,8 @@ SELECT u.id                                                              AS user
   LEFT JOIN todos t ON t.user_id = u.id
  GROUP BY u.id, u.username;
 
--- ----------------------------------------------------------------------------
--- 3) UI-support package.
--- ----------------------------------------------------------------------------
 CREATE OR REPLACE PACKAGE TODO_UI_PKG AS
 
-  -- The form "update path" (inserts go through TODO_PKG.add_todo instead).
-  -- Deliberately a controlled UPDATE rather than raw DML in the page.
   PROCEDURE update_todo(
     p_todo_id     IN NUMBER,
     p_title       IN VARCHAR2,
@@ -91,11 +63,9 @@ CREATE OR REPLACE PACKAGE TODO_UI_PKG AS
     p_status      IN VARCHAR2
   );
 
-  -- Helpers the TODO_WEB pages call (these intentionally duplicate rules that
-  -- also live in TODO_PKG / the triggers).
   FUNCTION active_todo_count(p_user_id IN NUMBER) RETURN NUMBER;
   FUNCTION max_active_todos RETURN NUMBER;
-  FUNCTION has_open_children(p_todo_id IN NUMBER) RETURN VARCHAR2;  -- 'Y'/'N'
+  FUNCTION has_open_children(p_todo_id IN NUMBER) RETURN VARCHAR2;
 
 END TODO_UI_PKG;
 /
@@ -113,7 +83,7 @@ CREATE OR REPLACE PACKAGE BODY TODO_UI_PKG AS
     p_status      IN VARCHAR2
   ) IS
   BEGIN
-    -- A todo cannot be its own parent (schema also enforces this).
+
     IF p_parent_id = p_todo_id THEN
       RAISE_APPLICATION_ERROR(-20003, 'A todo cannot be its own parent');
     END IF;
@@ -131,8 +101,7 @@ CREATE OR REPLACE PACKAGE BODY TODO_UI_PKG AS
     IF SQL%ROWCOUNT = 0 THEN
       RAISE_APPLICATION_ERROR(-20001, 'Todo ' || p_todo_id || ' not found');
     END IF;
-    -- NOTE: setting status to DONE here is still policed by the DB trigger
-    -- trg_todos_parent_done, so an update cannot sneak past the parent rule.
+
   END update_todo;
 
   FUNCTION active_todo_count(p_user_id IN NUMBER) RETURN NUMBER IS

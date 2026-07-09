@@ -1,26 +1,6 @@
--- =============================================================================
--- 07_auth_migration.sql
--- Migration: add authentication support to the EXISTING schema for the web UI.
---
--- Adds only what the UI needs:
---   * USERS.PASSWORD_HASH  - salted SHA-256 hash (hex) for custom auth
---   * USERS.IS_ADMIN       - simple role flag gating the admin pages
---   * TODO_UI_AUTH         - login / role helpers used by the TODO_WEB pages
---                            (09_web_ui.sql) to authenticate and authorize users
---
--- Run AFTER the base scripts (01..06). Idempotent: re-running is safe.
---
--- NOTE ON HASHING: this uses STANDARD_HASH(...,'SHA256') with a per-user salt.
--- It is deliberately simple/legacy (no PBKDF2/bcrypt, no work factor) so the
--- modernization exercise has something to flag.
--- =============================================================================
-
 SET DEFINE OFF
 SET SERVEROUTPUT ON
 
--- ----------------------------------------------------------------------------
--- 1) Schema changes (guarded so the script can be re-run).
--- ----------------------------------------------------------------------------
 DECLARE
   PROCEDURE add_col_if_missing(p_col IN VARCHAR2, p_ddl IN VARCHAR2) IS
     v_cnt NUMBER;
@@ -40,7 +20,6 @@ BEGIN
 END;
 /
 
--- Add the CHECK constraint only if it does not already exist.
 DECLARE
   v_cnt NUMBER;
 BEGIN
@@ -54,26 +33,18 @@ BEGIN
 END;
 /
 
--- ----------------------------------------------------------------------------
--- 2) Authentication / authorization package.
--- ----------------------------------------------------------------------------
 CREATE OR REPLACE PACKAGE TODO_UI_AUTH AS
 
-  -- Hash a plaintext password for a given user (username acts as the salt).
   FUNCTION hash_password(p_username IN VARCHAR2, p_password IN VARCHAR2)
     RETURN VARCHAR2;
 
-  -- The login form (TODO_WEB.do_login) calls this (returns TRUE on success).
   FUNCTION authenticate(p_username IN VARCHAR2, p_password IN VARCHAR2)
     RETURN BOOLEAN;
 
-  -- The admin-page authorization checks use this.
   FUNCTION is_admin(p_username IN VARCHAR2) RETURN BOOLEAN;
 
-  -- Resolve a username to its USERS.ID (used to build the web session record).
   FUNCTION current_user_id(p_username IN VARCHAR2) RETURN NUMBER;
 
-  -- Set/reset a user's password (used by the seed block below and admin tools).
   PROCEDURE set_password(p_username IN VARCHAR2, p_password IN VARCHAR2);
 
 END TODO_UI_AUTH;
@@ -85,7 +56,7 @@ CREATE OR REPLACE PACKAGE BODY TODO_UI_AUTH AS
     RETURN VARCHAR2 IS
     v_hash VARCHAR2(64);
   BEGIN
-    -- STANDARD_HASH is a SQL function; call it via dual for portability.
+
     SELECT RAWTOHEX(
              STANDARD_HASH(UPPER(p_username) || ':' || p_password, 'SHA256'))
       INTO v_hash
@@ -107,7 +78,7 @@ CREATE OR REPLACE PACKAGE BODY TODO_UI_AUTH AS
        AND v_stored = hash_password(p_username, p_password);
   EXCEPTION
     WHEN NO_DATA_FOUND THEN
-      RETURN FALSE;      -- unknown or inactive user
+      RETURN FALSE;
   END authenticate;
 
   FUNCTION is_admin(p_username IN VARCHAR2) RETURN BOOLEAN IS
@@ -145,10 +116,6 @@ END TODO_UI_AUTH;
 SHOW ERRORS PACKAGE TODO_UI_AUTH
 SHOW ERRORS PACKAGE BODY TODO_UI_AUTH
 
--- ----------------------------------------------------------------------------
--- 3) Seed credentials + roles for the existing demo users.
---    (Plaintext passwords are documented in README_WEBUI.md.)
--- ----------------------------------------------------------------------------
 BEGIN
   TODO_UI_AUTH.set_password('alice', 'alice123');
   TODO_UI_AUTH.set_password('bob',   'bob123');
@@ -156,7 +123,6 @@ BEGIN
   TODO_UI_AUTH.set_password('dave',  'dave123');
   TODO_UI_AUTH.set_password('erin',  'erin123');
 
-  -- alice and carol are administrators (can see Categories + Audit).
   UPDATE users SET is_admin = 'Y' WHERE username IN ('alice','carol');
   UPDATE users SET is_admin = 'N' WHERE username IN ('bob','dave','erin');
 

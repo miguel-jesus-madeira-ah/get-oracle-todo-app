@@ -1,13 +1,3 @@
--- =============================================================================
--- 06_demo.sql
--- Driver script that exercises every business rule in TODO_PKG and the
--- triggers, INCLUDING the paths that are supposed to fail. Expected failures
--- are caught and printed as "EXPECTED FAILURE: ..." so the script runs clean
--- end to end.
---
--- Run after 01..05. Uses DBMS_OUTPUT and SQL*Plus REFCURSOR printing.
--- =============================================================================
-
 SET DEFINE OFF
 SET SERVEROUTPUT ON SIZE UNLIMITED
 SET LINESIZE 200
@@ -111,7 +101,7 @@ DECLARE
   v_id NUMBER;
 BEGIN
   SELECT id INTO v_id FROM todos WHERE title = 'Review PR';
-  TODO_PKG.reassign_todo(v_id, 5);   -- 5 = erin
+  TODO_PKG.reassign_todo(v_id, 5);
   DBMS_OUTPUT.PUT_LINE('OK: "Review PR" reassigned to erin');
 END;
 /

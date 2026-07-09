@@ -1,28 +1,11 @@
--- =============================================================================
--- 01_schema.sql
--- Legacy-style Oracle schema for the Todo application.
---
--- Design notes (intentionally "old enterprise"):
---   * Primary keys come from SEQUENCEs, not IDENTITY columns.
---   * TODOS is self-referencing (PARENT_ID) so a todo can own child todos.
---   * A TODO_SETTINGS key/value table holds business thresholds so the rules
---     are NOT visible from the column definitions alone.
---   * TODO_AUDIT is populated by triggers, not by the application.
---
--- Target: Oracle Database 21c XE / Oracle Free.
--- =============================================================================
-
 SET DEFINE OFF
 
--- ----------------------------------------------------------------------------
--- Idempotent teardown so the script can be re-run during development.
--- ----------------------------------------------------------------------------
 DECLARE
   PROCEDURE drop_it(p_sql IN VARCHAR2) IS
   BEGIN
     EXECUTE IMMEDIATE p_sql;
   EXCEPTION
-    WHEN OTHERS THEN NULL;   -- ignore "does not exist" errors
+    WHEN OTHERS THEN NULL;
   END;
 BEGIN
   drop_it('DROP TABLE todo_audit    CASCADE CONSTRAINTS');
@@ -37,19 +20,11 @@ BEGIN
 END;
 /
 
--- ----------------------------------------------------------------------------
--- Sequences (legacy surrogate-key generators)
--- ----------------------------------------------------------------------------
 CREATE SEQUENCE seq_users      START WITH 1 INCREMENT BY 1 NOCACHE;
 CREATE SEQUENCE seq_categories START WITH 1 INCREMENT BY 1 NOCACHE;
 CREATE SEQUENCE seq_todos      START WITH 1 INCREMENT BY 1 NOCACHE;
 CREATE SEQUENCE seq_audit      START WITH 1 INCREMENT BY 1 NOCACHE;
 
--- ----------------------------------------------------------------------------
--- USERS
---   total_points / current_streak / last_done_date look like harmless columns,
---   but they are driven by a "gamification" rule buried in TODO_PKG.
--- ----------------------------------------------------------------------------
 CREATE TABLE users (
   id             NUMBER(10)      NOT NULL,
   username       VARCHAR2(50)    NOT NULL,
@@ -65,9 +40,6 @@ CREATE TABLE users (
   CONSTRAINT ck_users_active CHECK (is_active IN ('Y','N'))
 );
 
--- ----------------------------------------------------------------------------
--- CATEGORIES
--- ----------------------------------------------------------------------------
 CREATE TABLE categories (
   id          NUMBER(10)   NOT NULL,
   name        VARCHAR2(60) NOT NULL,
@@ -77,15 +49,6 @@ CREATE TABLE categories (
   CONSTRAINT uq_categories_name UNIQUE (name)
 );
 
--- ----------------------------------------------------------------------------
--- TODO_SETTINGS
---   Key/value store for business thresholds. Keeping the numbers here (instead
---   of as literals or check constraints) is what makes several rules "hidden".
---     MAX_ACTIVE_TODOS   - cap on OPEN/IN_PROGRESS todos per user
---     POINTS_PER_PRIORITY - points awarded per priority point on completion
---     STREAK_BONUS        - extra points per consecutive-day streak level
---     MAX_PRIORITY        - ceiling used when auto-escalating overdue todos
--- ----------------------------------------------------------------------------
 CREATE TABLE todo_settings (
   setting_key   VARCHAR2(50)  NOT NULL,
   setting_value VARCHAR2(200) NOT NULL,
@@ -93,10 +56,6 @@ CREATE TABLE todo_settings (
   CONSTRAINT pk_todo_settings PRIMARY KEY (setting_key)
 );
 
--- ----------------------------------------------------------------------------
--- TODOS
---   Self-referencing hierarchy via PARENT_ID.
--- ----------------------------------------------------------------------------
 CREATE TABLE todos (
   id           NUMBER(10)    NOT NULL,
   user_id      NUMBER(10)    NOT NULL,
@@ -119,11 +78,6 @@ CREATE TABLE todos (
   CONSTRAINT ck_todos_no_self  CHECK (parent_id IS NULL OR parent_id <> id)
 );
 
--- ----------------------------------------------------------------------------
--- TODO_AUDIT
---   Column-level change log written by the AFTER trigger on TODOS.
---   No FK to TODOS on purpose: audit rows must survive row deletion.
--- ----------------------------------------------------------------------------
 CREATE TABLE todo_audit (
   id          NUMBER(12)    NOT NULL,
   todo_id     NUMBER(10)    NOT NULL,
@@ -137,9 +91,6 @@ CREATE TABLE todo_audit (
   CONSTRAINT ck_audit_action CHECK (action IN ('INSERT','UPDATE','DELETE'))
 );
 
--- ----------------------------------------------------------------------------
--- Indexes to support the FK lookups and the common filters/hierarchy walks.
--- ----------------------------------------------------------------------------
 CREATE INDEX ix_todos_user     ON todos (user_id);
 CREATE INDEX ix_todos_category ON todos (category_id);
 CREATE INDEX ix_todos_parent   ON todos (parent_id);
