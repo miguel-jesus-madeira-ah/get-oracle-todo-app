@@ -22,6 +22,12 @@ The base DB scripts assume the `TODO_APP` schema (see the main
 [`README.md`](./README.md)). APEX and ORDS must be installed and running; the
 steps below are the standard enablement on 21c XE / Free. Skip any you've done.
 
+> **Shortcut:** the project `docker-compose.yml` now does all of this for you —
+> the `ords` service installs APEX + ORDS on first boot, and the `runner` runs
+> `07`/`08` and creates the `TODO` workspace automatically. See the main
+> README's *"Quick start with Compose"* section. Use the manual steps below only
+> if you are not using Compose.
+
 ### 1.1 Install APEX into the database (once)
 
 ```bash

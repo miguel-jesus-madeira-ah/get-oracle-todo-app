@@ -1,0 +1,1 @@
+CONN_STRING=sys/oracle@oracle:1521/XEPDB1

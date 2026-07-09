@@ -48,32 +48,59 @@ see **[`README_APEX.md`](./README_APEX.md)** (setup + answer key) and
 
 ---
 
-## Quick start with Compose (Podman or Docker)
+## Quick start with Compose (Podman or Docker) — DB **and** APEX UI
 
-The fastest way to run the whole fixture. A one-shot `runner` service waits for
-the database, creates the `TODO_APP` schema, and executes `run_all.sql`.
+`docker-compose.yml` brings up the whole fixture, including the APEX UI:
+
+| Service | Image | Role |
+|---|---|---|
+| `oracle` | `container-registry.oracle.com/database/express:21.3.0-xe` | Oracle 21c XE DB (PDB `XEPDB1`) |
+| `ords` | `container-registry.oracle.com/database/ords:latest` | Installs **APEX + ORDS** on first boot; serves the UI |
+| `runner` | `gvenzl/oracle-xe:21-slim` (sqlplus client) | Creates `TODO_APP`, runs `01-06`, then `07-08`, creates the APEX workspace |
 
 ```bash
-podman compose up            # or: podman-compose up   / docker compose up
-podman logs -f oracle-todo-runner   # watch the fixture + demo output
+podman compose up -d                 # or: podman-compose up -d / docker compose up -d
+podman logs -f oracle-todo-runner    # watch schema build + fixture + demo
+podman logs -f oracle-todo-ords      # watch the APEX/ORDS install
 ```
 
-First boot pulls the image and initialises the database, which takes a few
-minutes; the runner polls until the DB is ready. On later runs the persistent
-volume makes startup fast. To reset everything (including data):
+Then open the APEX UI and build the app:
+
+- **APEX / App Builder:** <http://localhost:8181/ords>
+- **Workspace:** `TODO`  **User:** `DEV`  **Password:** `Todo_dev1!`
+  (created by the runner; if that step was skipped, create the workspace in
+  APEX Admin — see `README_APEX.md`).
+- **APEX Administration (INTERNAL):** user `ADMIN`. The install sets this
+  password itself — check `podman logs oracle-todo-ords` (often `Welcome_1`).
+- Assemble the "Todo Manager" app by following
+  [`APEX_BUILD_SPEC.md`](./APEX_BUILD_SPEC.md).
+
+> **First boot is slow.** The official DB image is several GB and the in-DB APEX
+> install adds 10–25 min. Give your Podman/Docker VM ≥ 6 GB RAM. The `runner`
+> always builds the base DB first and only runs the APEX migrations once it
+> detects APEX, so a slow install won't leave the DB half-built.
+
+Reset everything (including data + ORDS config):
 
 ```bash
 podman compose down -v
 ```
 
-Connect interactively while it's up:
+Connect to the DB directly while it's up:
 
 ```bash
 podman exec -it oracle-todo-db sqlplus todo_app/todo_app@//localhost:1521/XEPDB1
 ```
 
-> The runner re-runs `01_schema.sql`, which drops and recreates all objects, so
-> `podman compose up` is repeatable without `down -v`.
+> **Not tested here.** This stack was authored from Oracle's documented image
+> interface but not executed in the authoring environment. If the pulled `ords`
+> tag installs ORDS but **not** APEX, change the `ords` image in
+> `docker-compose.yml` to `container-registry.oracle.com/database/ords-developer:latest`
+> (the APEX-bundled variant) and re-run.
+
+> **DB only, no UI?** Comment out the `ords` service and the APEX steps run by
+> `runner`, or just ignore port 8181 — the base DB (`01-06`) is fully usable on
+> its own.
 
 ---
 

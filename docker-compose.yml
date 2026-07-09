@@ -1,72 +1,128 @@
 # =============================================================================
 # docker-compose.yml
-# Runs the legacy Oracle Todo fixture end to end. Works with:
+# Full stack for the Todo fixture, including the APEX UI. Works with:
 #     podman compose up          (podman v4+)
-#     podman-compose up          (the python podman-compose)
+#     podman-compose up
 #     docker compose up
 #
-# Two services:
-#   oracle  - Oracle 21c XE database (persistent volume)
-#   runner  - one-shot container that waits for the DB, creates the TODO_APP
-#             schema, then executes run_all.sql (01..06)
+# Services:
+#   oracle  - Oracle 21c XE database (official image; NOT the gvenzl -slim
+#             image, which is not APEX-compatible). PDB = XEPDB1.
+#   ords    - Oracle REST Data Services image that, on first boot, INSTALLS
+#             APEX + ORDS into the database and then serves the APEX UI on
+#             http://localhost:8181/ords
+#   runner  - one-shot: waits for the DB, creates the TODO_APP schema, runs the
+#             base scripts (01-06), waits until APEX is installed, then runs the
+#             APEX migrations (07-08) and creates the "TODO" workspace.
 #
-# View the fixture output:   podman logs -f oracle-todo-runner
-# Tear everything down:      podman compose down -v
+# APEX UI      -> http://localhost:8181/ords         (App Builder / workspace login)
+# Watch build  -> podman logs -f oracle-todo-runner
+# Watch ORDS   -> podman logs -f oracle-todo-ords     (APEX/ORDS install progress)
+# Tear down    -> podman compose down -v
+#
+# FIRST BOOT IS SLOW: pulling the official DB image (several GB) plus the APEX
+# install inside the ORDS container can take 10-25 minutes. Give the VM >= 6 GB.
+#
+# NOTE: this file was authored from Oracle's documented image interface but was
+# NOT run in this environment. If your pulled `ords` tag does not auto-install
+# APEX, switch the ords image to `.../database/ords-developer:latest` (see
+# README.md). The runner degrades gracefully: it always builds the base DB and
+# only skips 07/08 if APEX never appears.
 # =============================================================================
 
 services:
   oracle:
-    image: docker.io/gvenzl/oracle-xe:21-slim
+    image: container-registry.oracle.com/database/express:21.3.0-xe
     container_name: oracle-todo-db
     ports:
       - "1521:1521"
     environment:
-      # Password for SYS / SYSTEM. Change for anything beyond local testing.
-      ORACLE_PASSWORD: oracle
+      # Sets the SYS / SYSTEM / PDBADMIN password.
+      ORACLE_PWD: oracle
     volumes:
       - oracle-data:/opt/oracle/oradata
     healthcheck:
-      test: ["CMD-SHELL", "healthcheck.sh"]
-      interval: 10s
+      test: ["CMD-SHELL", "echo 'select 1 from dual;' | sqlplus -s -L system/oracle@//localhost:1521/XEPDB1 | grep -q '^ *1' || exit 1"]
+      interval: 15s
       timeout: 10s
-      retries: 30
-      start_period: 90s
+      retries: 40
+      start_period: 120s
+
+  ords:
+    image: container-registry.oracle.com/database/ords:latest
+    container_name: oracle-todo-ords
+    depends_on:
+      oracle:
+        condition: service_healthy
+    ports:
+      - "8181:8181"
+    volumes:
+      # conn_string.txt tells ORDS how to reach the DB to install APEX + ORDS.
+      # Mounted read-only (",z" relabels for SELinux) so it survives restarts.
+      - ./ords/variables:/opt/oracle/variables:ro,z
+      - ords-config:/etc/ords/config
+    restart: unless-stopped
 
   runner:
+    # A lightweight image used purely as a sqlplus client (its own DB is unused).
     image: docker.io/gvenzl/oracle-xe:21-slim
     container_name: oracle-todo-runner
     depends_on:
       oracle:
         condition: service_healthy
+      ords:
+        condition: service_started
     volumes:
-      # Mount the scripts read-only. The ",z" relabels for SELinux (Fedora/RHEL
-      # podman hosts); it is harmless elsewhere.
       - ./:/scripts:ro,z
     working_dir: /scripts
     restart: "no"
-    # NOTE: literal "$" must be doubled ("$$") so Compose does not try to
-    # interpolate it before the shell sees it.
+    # Literal "$" must be doubled ("$$") so Compose does not interpolate it.
     entrypoint:
       - /bin/bash
       - -c
       - |
         set -e
+        DB="system/oracle@//oracle:1521/XEPDB1"
+        APP="todo_app/todo_app@//oracle:1521/XEPDB1"
+        SYSDBA="sys/oracle@//oracle:1521/XEPDB1 as sysdba"
 
-        echo "Waiting for the Oracle database to accept connections..."
+        echo "[runner] waiting for the database..."
         for i in $$(seq 1 60); do
-          if echo exit | sqlplus -s -L system/oracle@//oracle:1521/XEPDB1 >/dev/null 2>&1; then
-            echo "Database is up."
-            break
+          if echo exit | sqlplus -s -L $$DB >/dev/null 2>&1; then
+            echo "[runner] database is up"; break
           fi
-          echo "  ...still starting (attempt $$i)"
-          sleep 10
+          echo "[runner]   db attempt $$i"; sleep 10
         done
 
-        echo "Creating TODO_APP schema (as SYSTEM)..."
-        sqlplus -L -s system/oracle@//oracle:1521/XEPDB1 @create_schema_user.sql
+        echo "[runner] creating TODO_APP schema (as SYSTEM)..."
+        sqlplus -s -L $$DB @create_schema_user.sql
 
-        echo "Running fixture scripts 01..06 as TODO_APP..."
-        exec sqlplus -L todo_app/todo_app@//oracle:1521/XEPDB1 @run_all.sql
+        echo "[runner] running base scripts 01-06..."
+        sqlplus -L $$APP @run_all.sql
+
+        echo "[runner] waiting for the ORDS container to install APEX (slow on first boot)..."
+        APEX_OK=0
+        for i in $$(seq 1 90); do
+          if echo "set heading off feedback off; select 1 from apex_release where rownum=1;" \
+               | sqlplus -s -L $$DB 2>/dev/null | grep -q '1'; then
+            echo "[runner] APEX detected"; APEX_OK=1; break
+          fi
+          echo "[runner]   apex attempt $$i (still installing...)"; sleep 20
+        done
+
+        if [ "$$APEX_OK" = "1" ]; then
+          echo "[runner] running APEX migrations 07-08..."
+          sqlplus -L $$APP @07_apex_auth_migration.sql
+          sqlplus -L $$APP @08_apex_ui_support.sql
+          echo "[runner] creating APEX workspace TODO -> TODO_APP (best effort)..."
+          sqlplus -s -L "$$SYSDBA" @create_apex_workspace.sql \
+            || echo "[runner] workspace step failed; create it manually in APEX Admin."
+          echo "[runner] DONE. APEX UI: http://localhost:8181/ords  (build app per APEX_BUILD_SPEC.md)"
+        else
+          echo "[runner] APEX not detected in time; skipped 07/08."
+          echo "[runner] Once APEX is installed, run 07 and 08 manually (see README_APEX.md)."
+        fi
 
 volumes:
   oracle-data:
+  ords-config:
