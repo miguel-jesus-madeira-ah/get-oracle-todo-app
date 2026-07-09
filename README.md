@@ -34,6 +34,17 @@ Supporting files (not part of the numbered app scripts):
 |------|---------|
 | `docker-compose.yml` | One-command run via `podman compose` / `docker compose` |
 | `create_schema_user.sql` | DBA script (run as SYSTEM) that creates the `TODO_APP` schema with `CREATE VIEW` |
+| `07_apex_auth_migration.sql` | APEX auth migration: `USERS.PASSWORD_HASH`/`IS_ADMIN` + `TODO_UI_AUTH` |
+| `08_apex_ui_support.sql` | APEX UI support: pipelined descendants, `VW_TODO_DASHBOARD`, `TODO_UI_PKG` |
+| `APEX_BUILD_SPEC.md` | Page-by-page App Builder spec for the "Todo Manager" APEX app |
+| `README_APEX.md` | APEX/ORDS enablement, run order, and the UI-logic **answer key** |
+
+### Legacy APEX UI
+
+A legacy-style Oracle APEX UI on top of this schema is documented separately —
+see **[`README_APEX.md`](./README_APEX.md)** (setup + answer key) and
+**[`APEX_BUILD_SPEC.md`](./APEX_BUILD_SPEC.md)** (build recipe). Run `07` and
+`08` after the base scripts, then build the app.
 
 ---
 
