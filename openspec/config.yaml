@@ -1,0 +1,36 @@
+schema: spec-driven
+
+# Project context (optional)
+# This is shown to AI when creating artifacts.
+context: |
+  Oracle Todo — a legacy-style Oracle Todo application built as a test fixture
+  for a database-modernization exercise. Almost all business logic lives
+  INSIDE the Oracle database, not in an application layer:
+    - Schema (tables/constraints/sequences): 01_schema.sql
+    - Core business logic package TODO_PKG: 02_package.sql
+    - Triggers (audit, timestamps, DB-level rule enforcement): 03_triggers.sql
+    - Views (VW_ACTIVE_TODOS, VW_USER_COMPLETION_STATS): 04_views.sql
+    - Seed data: 05_seed.sql; demo/exercise driver: 06_demo.sql
+    - Auth migration (USERS.PASSWORD_HASH/IS_ADMIN, TODO_UI_AUTH): 07_auth_migration.sql
+    - UI-support objects (TODO_UI_PKG, VW_TODO_DASHBOARD): 08_ui_support.sql
+    - Legacy PL/SQL Web Toolkit UI + ORDS routes (TODO_WEB): 09_web_ui.sql
+  Target DB: Oracle Database Free/21c XE. UI: PL/SQL Web Toolkit (htp/htf/owa_*)
+  served by ORDS — no APEX, no separate app tier.
+  Business logic deliberately leaks into and duplicates across layers (DB
+  package, triggers, and UI package) — this is intentional, documented in
+  docs/database.md and docs/web-ui.md, and should be captured faithfully as
+  specs rather than "fixed".
+  Since this is a legacy/existing system, specs should describe CURRENT
+  behavior (reverse-engineered from the SQL scripts), not proposed new
+  behavior, unless a change explicitly proposes a modification.
+
+# Per-artifact rules (optional)
+rules:
+  specs:
+    - Specs must describe the system as it exists today, based on the numbered
+      SQL scripts (01-09) and docs/database.md and docs/web-ui.md.
+    - Call out which layer (schema, package, trigger, view, or UI) owns each
+      requirement, and note explicitly where a rule is intentionally
+      duplicated across layers.
+    - Use Oracle error codes (e.g. ORA-20002, ORA-20010) as scenario
+      identifiers where applicable.
