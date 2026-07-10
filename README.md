@@ -4,6 +4,8 @@ This README documents the session in which [OpenSpec](https://github.com/Fission
 was introduced to this legacy-style Oracle Todo project, and the resulting
 baseline specs were produced.
 
+**Agent:** GitHub Copilot &nbsp;|&nbsp; **Model:** Claude Sonnet 5
+
 ## Request
 
 > I want to define the specs of this legacy project using openspec. I have it
